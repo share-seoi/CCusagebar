@@ -7,24 +7,26 @@ namespace CCusagebar
     internal enum UsageProvider
     {
         Codex,
-        Claude
+        Claude,
+        Antigravity
     }
 
     internal static class UsageProviderExtensions
     {
         public static string DisplayName(this UsageProvider provider)
         {
-            return provider == UsageProvider.Codex ? "Codex" : "Claude";
+            return provider.ToString();
         }
 
         public static string Key(this UsageProvider provider)
         {
-            return provider == UsageProvider.Codex ? "codex" : "claude";
+            return provider.ToString().ToLowerInvariant();
         }
 
         public static UsageProvider? FromKey(string key)
         {
             if (key == "codex") return UsageProvider.Codex;
+            if (key == "antigravity") return UsageProvider.Antigravity;
             if (key == "claude") return UsageProvider.Claude;
             return null;
         }
@@ -246,7 +248,7 @@ namespace CCusagebar
 
         private void ScanLocal()
         {
-            if (!started || scanning) return;
+            if (!started || scanning || loadLocal == null) return;
             lastLocalAttempt = DateTime.UtcNow;
             scanning = true;
             int requestGeneration = generation;

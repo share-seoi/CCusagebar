@@ -308,7 +308,7 @@ namespace CCusagebar
         public static List<string> RunningExecutablePaths(UsageProvider provider)
         {
             var paths = new List<string>();
-            var names = provider == UsageProvider.Codex ? new[] { "Codex", "ChatGPT" } : new[] { "Claude" };
+            var names = provider == UsageProvider.Codex ? new[] { "Codex", "ChatGPT" } : new[] { provider.DisplayName() };
             foreach (var process in names.SelectMany(Process.GetProcessesByName))
             {
                 try
@@ -345,6 +345,8 @@ namespace CCusagebar
                             || string.Equals(fileName, "ChatGPT.exe", StringComparison.OrdinalIgnoreCase))
                         && !string.Equals(directory, "resources", StringComparison.OrdinalIgnoreCase)
                         && path.IndexOf(@"\WindowsApps\OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) >= 0;
+                case UsageProvider.Antigravity:
+                    return string.Equals(fileName, "Antigravity.exe", StringComparison.OrdinalIgnoreCase);
                 case UsageProvider.Claude:
                     return string.Equals(fileName, "Claude.exe", StringComparison.OrdinalIgnoreCase)
                         && path.IndexOf(@"\claude-code\", StringComparison.OrdinalIgnoreCase) < 0

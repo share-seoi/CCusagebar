@@ -11,6 +11,10 @@ namespace CCusagebar
     /// 위젯을 누르면 작업표시줄 위에 뜨는 상세 창. Mac 버전 메뉴처럼 두 앱의 한도를 카드로 나란히 보여준다.
     internal sealed class DetailsPopup : Form
     {
+        public event Action<string> GroupSelected;
+        private readonly ComboBox groupPicker = new ComboBox();
+        private Font pickerFont;
+        private UsageProvider rightCard = UsageProvider.Claude;
         public event EventHandler RefreshRequested;
         public event EventHandler QuitRequested;
         public event EventHandler DisplayModeToggled;
@@ -35,6 +39,15 @@ namespace CCusagebar
             this.stateFor = stateFor;
             this.isShown = isShown;
             this.showBoth = showBoth;
+
+            groupPicker.DropDownStyle = ComboBoxStyle.DropDownList;
+            groupPicker.AccessibleName = "Antigravity 모델 그룹";
+            groupPicker.Visible = false;
+            groupPicker.SelectionChangeCommitted += delegate
+            {
+                if (GroupSelected != null && groupPicker.SelectedItem != null) GroupSelected((string)groupPicker.SelectedItem);
+            };
+            Controls.Add(groupPicker);
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -72,6 +85,13 @@ namespace CCusagebar
 
         public void ShowAbove(Rectangle anchor, float newScale, bool newDark)
         {
+            if (pickerFont == null || scale != newScale)
+            {
+                var previous = pickerFont;
+                pickerFont = new Font("맑은 고딕", 13 * newScale, FontStyle.Regular, GraphicsUnit.Pixel);
+                groupPicker.Font = pickerFont;
+                if (previous != null) previous.Dispose();
+            }
             scale = newScale;
             dark = newDark;
             BackColor = dark ? Color.FromArgb(30, 30, 32) : Color.FromArgb(245, 245, 248);
@@ -89,6 +109,7 @@ namespace CCusagebar
             int y = anchor.Top - height - (int)(10 * scale);
             if (y < area.Top) y = anchor.Bottom + (int)(10 * scale);
             Bounds = new Rectangle(x, y, width, height);
+            PositionGroupPicker();
 
             if (!Visible)
             {
@@ -128,10 +149,32 @@ namespace CCusagebar
             catch (Exception) { }
         }
 
+        public void SetAntigravity(bool active, string[] names, string selected)
+        {
+            rightCard = active ? UsageProvider.Antigravity : UsageProvider.Claude;
+            groupPicker.Visible = active;
+            if (active && names.Length == 0 && selected != null) names = new[] { selected };
+            if (!groupPicker.Items.Cast<string>().SequenceEqual(names))
+            {
+                groupPicker.Items.Clear();
+                groupPicker.Items.AddRange(names);
+            }
+            groupPicker.SelectedItem = selected;
+            groupPicker.Enabled = names.Length > 1;
+            PositionGroupPicker();
+        }
+
+        private void PositionGroupPicker()
+        {
+            float cardWidth = (ClientSize.Width - (2 * LayoutPadding + CardGap) * scale) / 2;
+            groupPicker.SetBounds((int)((LayoutPadding + CardGap + 14) * scale + cardWidth),
+                (int)((LayoutPadding + 47) * scale), (int)(cardWidth - 28 * scale), groupPicker.PreferredHeight);
+        }
+
         private float MeasureHeight(Graphics g, int width)
         {
             float cardWidth = (width - (2 * LayoutPadding + CardGap) * scale) / 2;
-            float cardHeight = Math.Max(CardHeight(g, UsageProvider.Codex, cardWidth), CardHeight(g, UsageProvider.Claude, cardWidth));
+            float cardHeight = Math.Max(CardHeight(g, UsageProvider.Codex, cardWidth), CardHeight(g, rightCard, cardWidth));
             return cardHeight + (3 * LayoutPadding + ActionBarHeight) * scale;
         }
 
@@ -145,7 +188,7 @@ namespace CCusagebar
         {
             var state = stateFor(provider);
             int rows = state.Snapshot == null ? 1 : Math.Max(1, Math.Min(2, state.Snapshot.Windows.Count));
-            return (60 + rows * 86 + 8 + 10 + 22 + 16) * scale
+            return (60 + (provider == UsageProvider.Antigravity ? 32 : 0) + rows * 86 + 8 + 10 + 22 + 16) * scale
                 + StatusHeight(g, state.Status ?? "연결 대기 중", width - 28 * scale);
         }
 
@@ -163,11 +206,12 @@ namespace CCusagebar
             float cardWidth = (ClientSize.Width - 2 * padding - CardGap * scale) / 2;
             float cardHeight = ClientSize.Height - (3 * LayoutPadding + ActionBarHeight) * scale;
             DrawCard(g, UsageProvider.Codex, new RectangleF(padding, padding, cardWidth, cardHeight), foreground);
-            DrawCard(g, UsageProvider.Claude, new RectangleF(padding + cardWidth + CardGap * scale, padding, cardWidth, cardHeight), foreground);
+            DrawCard(g, rightCard, new RectangleF(padding + cardWidth + CardGap * scale, padding, cardWidth, cardHeight), foreground);
             buttons.Clear();
             float buttonY = ClientSize.Height - ActionBarHeight * scale - padding;
             DrawButton(g, "refresh", "새로고침", new Rectangle((int)padding, (int)buttonY, (int)(100 * scale), (int)(ActionBarHeight * scale)), foreground);
-            DrawButton(g, "autostart", AutoStart.IsEnabled ? "자동 시작: 켜짐" : "자동 시작: 꺼짐",
+            var autoStart = AutoStart.IsEnabled;
+            DrawButton(g, "autostart", !autoStart.HasValue ? "자동 시작: 확인 불가" : autoStart.Value ? "자동 시작: 켜짐" : "자동 시작: 꺼짐",
                 new Rectangle((int)(padding + 110 * scale), (int)buttonY, (int)(160 * scale), (int)(ActionBarHeight * scale)), foreground);
             DrawButton(g, "display", showBoth() ? "표시: 둘 다" : "표시: 자동 전환",
                 new Rectangle((int)(padding + 280 * scale), (int)buttonY, (int)(150 * scale), (int)(ActionBarHeight * scale)), foreground);
@@ -184,7 +228,7 @@ namespace CCusagebar
             ProviderIcons.Draw(g, provider, dark, new RectangleF(x, y, 23 * scale, 23 * scale));
             DrawText(g, provider.DisplayName() + (isShown(provider) ? "  · 표시 중" : ""),
                 new RectangleF(x + 32 * scale, y - scale, width - 32 * scale, 28 * scale), 16, foreground, true);
-            y = bounds.Y + 60 * scale;
+            y = bounds.Y + (provider == UsageProvider.Antigravity ? 92 : 60) * scale;
             var snapshot = state.Snapshot;
             if (snapshot == null)
             {
@@ -266,7 +310,9 @@ namespace CCusagebar
             else if (key == "display" && DisplayModeToggled != null) { DisplayModeToggled(this, EventArgs.Empty); Invalidate(); }
             else if (key == "autostart")
             {
-                try { AutoStart.SetEnabled(!AutoStart.IsEnabled); }
+                var enabled = AutoStart.IsEnabled;
+                if (!enabled.HasValue) return;
+                try { AutoStart.SetEnabled(!enabled.Value); }
                 catch (Exception) { MessageBox.Show(this, "자동 시작 설정을 저장할 수 없습니다.", Text); }
                 Invalidate();
             }
@@ -288,7 +334,11 @@ namespace CCusagebar
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) clockTimer.Dispose();
+            if (disposing)
+            {
+                clockTimer.Dispose();
+                if (pickerFont != null) pickerFont.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

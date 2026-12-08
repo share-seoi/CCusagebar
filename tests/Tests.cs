@@ -20,6 +20,16 @@ namespace CCusagebar
             try
             {
                 var now = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+                var groupJson = @"{""status"":""SUCCESS"",""command"":{""name"":""usage"",""data"":{""groups"":[
+                    {""name"":""First"",""buckets"":[{""window"":""weekly"",""remaining_fraction"":0,""reset_time"":""1970-01-01T00:00:00Z""},
+                    {""window"":""5h"",""remaining_fraction"":0.42,""reset_time"":""2030-01-02T00:00:00Z""}]},
+                    {""name"":""Second"",""buckets"":[{""window"":""weekly"",""remaining_fraction"":1}]}]}}}";
+                var groups = AntigravityUsage.Parse(groupJson, now).Groups;
+                Check(groups.Count == 2 && groups[1].PlanType == "Second", "model groups kept separate");
+                Check(groups[0].Windows[0].ShortLabel == "5h" && groups[0].Windows[0].RemainingPercent == 42, "5h remaining fraction");
+                Check(groups[0].Windows[1].RemainingPercent == 0 && groups[0].Windows[1].ResetsAt == null, "empty bucket and unknown reset");
+                Expect(() => AntigravityUsage.Parse("{}", now), "missing Antigravity quotas");
+                Check(ProviderApps.ProviderForPath(@"C:\Apps\Antigravity\Antigravity.exe") == UsageProvider.Antigravity, "Antigravity foreground");
                 var snapshot = ClaudeLiveFetcher.ParseUsage(Payload, now);
                 Check(snapshot.Windows.Count == 2 && snapshot.OverallRemainingPercent == 60, "API percentages");
                 Check(snapshot.Windows[1].RemainingPercent == 60, "weekly remaining");
@@ -135,6 +145,7 @@ namespace CCusagebar
                 Check(!ProviderApps.IsProviderApp(UsageProvider.Codex, @"C:\Program Files\WindowsApps\OpenAI.ChatGPT_1\app\ChatGPT.exe"), "ordinary ChatGPT excluded");
                 Check(!ProviderApps.IsProviderApp(UsageProvider.Codex, @"C:\Users\test\AppData\Local\OpenAI\Codex\bin\version\codex.exe"), "Codex CLI excluded from desktop watcher");
 
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
                 Application.EnableVisualStyles();
                 SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
                 TestCoordinator(snapshot);
@@ -228,6 +239,23 @@ namespace CCusagebar
                     {
                         popup.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
                         image.Save(Path.Combine(directory, (dark ? "popup-dark" : "popup-light") + suffix + ".png"));
+                    }
+                }
+                if (!error)
+                {
+                    using (var popup = new DetailsPopup(provider => provider == UsageProvider.Codex ? codexState : claudeState,
+                        provider => provider == UsageProvider.Antigravity, () => false))
+                    {
+                        claudeState.Status = "Antigravity CLI · 마지막 조회 오후 1:10";
+                        popup.SetAntigravity(true, new[] { "Gemini Models", "Claude and GPT models" }, "Gemini Models");
+                        popup.ShowAbove(new Rectangle(-2000, -2000, 100, 50), renderScale, dark);
+                        var picker = popup.Controls.OfType<ComboBox>().Single();
+                        Check(picker.Visible && picker.Items.Count == 2 && (string)picker.SelectedItem == "Gemini Models", "model group picker");
+                        using (var image = new Bitmap(popup.Width, popup.Height))
+                        {
+                            popup.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                            image.Save(Path.Combine(directory, "antigravity-" + (dark ? "dark" : "light") + suffix + ".png"));
+                        }
                     }
                 }
                 var codexGauges = new List<Gauge> { new Gauge { Label = "W", RemainingPercent = 75 } };

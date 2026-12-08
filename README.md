@@ -1,6 +1,6 @@
 # CCusagebar (Windows)
 
-**작업표시줄에 배터리 하나. Codex·Claude 남은 사용량을 한눈에.**
+**작업표시줄에서 현재 사용 중인 Codex·Claude·Antigravity의 남은 한도를 확인합니다.**
 
 > Mac을 쓰시나요? 메뉴 막대 버전은 **[CCusagebar (mac)](https://github.com/share-seoi/CCusagebar-mac)** 에 있습니다.
 
@@ -14,6 +14,10 @@
 지금 쓰고 있는 앱의 남은 한도를 작업표시줄에 배터리로 보여줍니다. **Codex를 앞에 띄우면 Codex, Claude를 띄우면 Claude 사용량으로 자동으로 바뀌고**, 게임이나 브라우저 같은 다른 앱으로 넘어가면 마지막 표시를 그대로 둡니다.
 
 배터리마다 `5h`(5시간 한도)·`W`(주간 한도) 이름표가 붙습니다. 계정에 한도가 둘이면(Claude, Codex Plus 등) 두 개가 나란히, 주간 한도만 있으면 `W` 하나만 나옵니다.
+
+Antigravity 창을 앞에 띄우면 선택한 모델 그룹의 배터리가 나타납니다. 배터리를 클릭하고 Antigravity 카드의 목록에서 그룹을 바꿀 수 있습니다. 선택은 다음 실행에도 유지됩니다. 처음에는 계정이 반환한 첫 그룹을 표시합니다.
+
+Antigravity 한도 조회에는 [Google 공식 CLI](https://antigravity.google/download/) 1.5.22 이상을 Windows 기본 경로에 설치하고 계정으로 로그인해야 합니다. 앱이 실행된 동안 `agy usage --json`으로 1분마다 확인하며, 초기화 시각이 제공되지 않은 한도에는 ‘초기화 시각 정보 없음’을 표시합니다.
 
 둘 다 계속 보고 싶으면 상세 창의 **표시** 버튼을 눌러 **둘 다**로 바꾸세요. Codex와 Claude가 나란히 뜹니다.
 

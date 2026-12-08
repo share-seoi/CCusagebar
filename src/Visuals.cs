@@ -65,13 +65,20 @@ namespace CCusagebar
             Bitmap icon = null;
             try
             {
-                icon = provider == UsageProvider.Codex ? CodexIcon(dark) : ClaudeIcon();
+                icon = provider == UsageProvider.Codex ? CodexIcon(dark) : provider == UsageProvider.Claude ? ClaudeIcon() : AntigravityIcon();
             }
             catch (Exception)
             {
             }
             Cache[key] = icon;
             return icon;
+        }
+
+        private static Bitmap AntigravityIcon()
+        {
+            var path = ProviderApps.RunningExecutablePaths(UsageProvider.Antigravity).FirstOrDefault();
+            if (path == null) return null;
+            using (var icon = Icon.ExtractAssociatedIcon(path)) return icon == null ? null : icon.ToBitmap();
         }
 
         private static Bitmap CodexIcon(bool dark)
@@ -129,7 +136,7 @@ namespace CCusagebar
             using (var font = new Font("Segoe UI", bounds.Height * 0.62f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
-                g.DrawString(provider == UsageProvider.Claude ? "C" : ">", font, Brushes.White, bounds, format);
+                g.DrawString(provider == UsageProvider.Claude ? "C" : provider == UsageProvider.Antigravity ? "A" : ">", font, Brushes.White, bounds, format);
             }
         }
 

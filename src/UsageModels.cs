@@ -62,8 +62,11 @@ namespace CCusagebar
         public readonly string PlanType;
         public readonly DateTime FetchedAt;
 
-        public UsageSnapshot(List<UsageWindow> windows, string planType, DateTime fetchedAt)
+        public readonly List<UsageSnapshot> Groups;
+
+        public UsageSnapshot(List<UsageWindow> windows, string planType, DateTime fetchedAt, List<UsageSnapshot> groups = null)
         {
+            Groups = groups;
             Windows = windows;
             PlanType = planType;
             FetchedAt = fetchedAt;

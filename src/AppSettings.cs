@@ -108,15 +108,20 @@ namespace CCusagebar
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string ValueName = AppInfo.Name;
 
-        public static bool IsEnabled
+        public static bool? IsEnabled
         {
             get
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+                try
                 {
-                    var value = key == null ? null : key.GetValue(ValueName) as string;
-                    return value != null && value.IndexOf(ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                    using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+                    {
+                        var value = key == null ? null : key.GetValue(ValueName) as string;
+                        return value != null && value.IndexOf(ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
                 }
+                catch (System.Security.SecurityException) { return null; }
+                catch (UnauthorizedAccessException) { return null; }
             }
         }
 

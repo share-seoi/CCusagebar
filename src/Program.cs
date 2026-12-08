@@ -22,6 +22,9 @@ namespace CCusagebar
                     UsageSnapshot snapshot;
                     switch (args[0])
                     {
+                        case "--print-antigravity-usage":
+                            Console.WriteLine(Json.Serialize(AntigravityUsage.Fetch().Groups.Select(group => group.ToJson()).ToArray()));
+                            return 0;
                         case "--print-claude-live-usage": snapshot = new ClaudeLiveFetcher().FetchSynchronously(); break;
                         case "--print-claude-usage": snapshot = new ClaudeUsageStore().LatestSnapshot(); break;
                         case "--print-live-usage": snapshot = new CodexLiveFetcher().FetchSynchronously(); break;
@@ -92,6 +95,7 @@ namespace CCusagebar
         private readonly DetailsPopup popup;
         private readonly System.Windows.Forms.Timer clockTimer;
         private UsageProvider active;
+        private List<UsageSnapshot> antigravityGroups = new List<UsageSnapshot>();
 
         // The usage endpoint rate-limits per token (HTTP 429), and the Claude app and Claude Code
         // poll it too. Poll often only while the widget shows Claude. Switching to Claude refreshes
@@ -119,8 +123,11 @@ namespace CCusagebar
                 "Codex", "Codex 로컬 세션 기록", "Codex 계정 API", TimeSpan.FromSeconds(20)));
             AddCoordinator(UsageProvider.Claude, new UsageCoordinator(claudeLocal.LatestSnapshot, claudeLive.FetchSynchronously,
                 "Claude", "Claude 로컬 기록", "Claude 계정 API", TimeSpan.FromSeconds(20), ClaudeHiddenInterval));
+            AddCoordinator(UsageProvider.Antigravity, new UsageCoordinator(null, AntigravityUsage.Fetch,
+                "Antigravity", "", "Antigravity CLI", TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)));
             active = settings.LastActiveProvider ?? UsageProvider.Codex;
             popup = new DetailsPopup(provider => states[provider], IsShown, () => settings.ShowBoth);
+            popup.GroupSelected += SelectAntigravityGroup;
             popup.DisplayModeToggled += delegate { settings.SetShowBoth(!settings.ShowBoth); UpdateDisplay(); };
             popup.RefreshRequested += delegate { foreach (var coordinator in coordinators.Values) coordinator.RefreshLive(true); };
             popup.QuitRequested += delegate { Log.Write("상세 창에서 종료 요청"); ExitThread(); };
@@ -164,7 +171,19 @@ namespace CCusagebar
         private void AddCoordinator(UsageProvider provider, UsageCoordinator coordinator)
         {
             coordinators[provider] = coordinator;
-            coordinator.SnapshotChanged += snapshot => { states[provider].Snapshot = snapshot; settings.SetSnapshot(provider, snapshot); UpdateDisplay(); };
+            coordinator.SnapshotChanged += snapshot =>
+            {
+                if (provider == UsageProvider.Antigravity && snapshot.Groups != null)
+                {
+                    antigravityGroups = snapshot.Groups;
+                    var previous = states[provider].Snapshot;
+                    SelectAntigravityGroup(previous == null ? null : previous.PlanType);
+                    return;
+                }
+                states[provider].Snapshot = snapshot;
+                settings.SetSnapshot(provider, snapshot);
+                UpdateDisplay();
+            };
             coordinator.Checked += at => { states[provider].CheckedAt = at; };
             coordinator.StatusChanged += (status, health) =>
             {
@@ -188,6 +207,14 @@ namespace CCusagebar
             var codex = coordinators[UsageProvider.Codex];
             if (running.Contains(UsageProvider.Claude)) codex.StartBackground(settings.Snapshot(UsageProvider.Codex), CodexClosedLocalInterval);
             else codex.Stop();
+        }
+
+        private void SelectAntigravityGroup(string name)
+        {
+            var selected = antigravityGroups.FirstOrDefault(group => group.PlanType == name) ?? antigravityGroups.First();
+            states[UsageProvider.Antigravity].Snapshot = selected;
+            settings.SetSnapshot(UsageProvider.Antigravity, selected);
+            UpdateDisplay();
         }
 
         private void UpdateProvider()
@@ -228,7 +255,13 @@ namespace CCusagebar
             }
             content.Tooltip = string.Join("\n", tooltip);
             widget.SetContent(content);
-            if (popup != null) popup.Refresh(true);
+            if (popup != null)
+            {
+                var selected = states[UsageProvider.Antigravity].Snapshot;
+                popup.SetAntigravity(active == UsageProvider.Antigravity, antigravityGroups.Select(group => group.PlanType).ToArray(),
+                    selected == null ? null : selected.PlanType);
+                popup.Refresh(true);
+            }
         }
 
         private bool IsShown(UsageProvider provider)
@@ -239,7 +272,7 @@ namespace CCusagebar
         /// 자동 전환이면 앞에 띄운 앱 하나. "둘 다"면 실행 중이거나 받은 값이 있는 앱을 Codex, Claude 순으로.
         private List<UsageProvider> ShownProviders()
         {
-            if (!settings.ShowBoth) return new List<UsageProvider> { active };
+            if (!settings.ShowBoth || active == UsageProvider.Antigravity) return new List<UsageProvider> { active };
             var running = watcher.RunningProviders.ToList();
             var both = new[] { UsageProvider.Codex, UsageProvider.Claude }
                 .Where(provider => running.Contains(provider) || states[provider].Snapshot != null).ToList();
