@@ -107,7 +107,7 @@ try {
             Write-Output "Started process: $($started.Id)"
         }
     }
-    Write-Output 'Open Codex or Claude Desktop to show the taskbar widget. Click it to see both accounts.'
+    Write-Output 'Open Codex, Claude or Antigravity to show the taskbar widget. Click it to see running apps.'
     Write-Output 'Existing login files and usage state were preserved. No credentials were installed.'
 } finally {
     # Delete only the two build outputs we own; never recursively remove a computed directory.

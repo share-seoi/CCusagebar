@@ -24,7 +24,26 @@ namespace CCusagebar
                     {""name"":""First"",""buckets"":[{""window"":""weekly"",""remaining_fraction"":0,""reset_time"":""1970-01-01T00:00:00Z""},
                     {""window"":""5h"",""remaining_fraction"":0.42,""reset_time"":""2030-01-02T00:00:00Z""}]},
                     {""name"":""Second"",""buckets"":[{""window"":""weekly"",""remaining_fraction"":1}]}]}}}";
-                var groups = AntigravityUsage.Parse(groupJson, now).Groups;
+                var all = AntigravityUsage.Parse(groupJson, now);
+                var groups = all.Groups;
+                var plain = AntigravityUsage.Parse(@"{""groups"":[{""name"":""A"",""buckets"":[
+                    {""disabled"":true,""window"":""weekly"",""remaining_fraction"":1},
+                    {""enabled"":false,""window"":""5h"",""remainingFraction"":1},
+                    {""window"":""5h"",""remainingFraction"":0,""resetTime"":""2030-01-02T00:00:00Z""}]}]}", now);
+                Check(plain.Windows.Count == 1 && plain.Windows[0].RemainingPercent == 0 && plain.Windows[0].ResetsAt.HasValue, "active zero and alternate fields");
+                Expect(() => AntigravityUsage.Parse(groupJson.Replace("SUCCESS", "ERROR"), now), "failed envelope");
+                var root = Path.Combine(args[0], "activity");
+                var dir = Directory.CreateDirectory(Path.Combine(root, "antigravity")).FullName;
+                var db = Path.Combine(dir, "conversation_summaries.db");
+                File.WriteAllText(db, "");
+                File.SetLastWriteTimeUtc(db, now.AddSeconds(-1));
+                Check(!AntigravityUsage.NeedsRefresh(all, now, now.AddMinutes(5), root), "idle skip");
+                Check(AntigravityUsage.NeedsRefresh(all, now, now.AddMinutes(15), root), "idle deadline");
+                Check(AntigravityUsage.NeedsRefresh(all, now.AddHours(12).AddMinutes(-1), now.AddHours(12), root), "reset deadline");
+                File.SetLastWriteTimeUtc(db, now.AddSeconds(1));
+                Check(AntigravityUsage.NeedsRefresh(all, now, now.AddMinutes(5), root), "recent activity");
+                Check(AntigravityUsage.NeedsRefresh(all, now, now.AddMinutes(5), dir), "missing layout");
+                File.Delete(db);
                 Check(groups.Count == 2 && groups[1].PlanType == "Second", "model groups kept separate");
                 Check(groups[0].Windows[0].ShortLabel == "5h" && groups[0].Windows[0].RemainingPercent == 42, "5h remaining fraction");
                 Check(groups[0].Windows[1].RemainingPercent == 0 && groups[0].Windows[1].ResetsAt == null, "empty bucket and unknown reset");
@@ -149,6 +168,11 @@ namespace CCusagebar
                 Application.EnableVisualStyles();
                 SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
                 TestCoordinator(snapshot);
+                foreach (UsageProvider provider in Enum.GetValues(typeof(UsageProvider)))
+                {
+                    var only = new[] { provider };
+                    Check(UsageApplicationContext.DetailProviders(only).SequenceEqual(only), "single card " + provider);
+                }
                 RenderPopup(snapshot, args[0]);
                 Console.WriteLine("PASS: " + assertions + " assertions; light/dark popup and battery renders saved.");
                 return 0;
@@ -158,27 +182,45 @@ namespace CCusagebar
 
         private static void TestCoordinator(UsageSnapshot snapshot)
         {
-            var statuses = new List<string>();
+            var statuses = new System.Collections.Concurrent.ConcurrentQueue<string>();
             int liveCalls = 0;
             using (var coordinator = new UsageCoordinator(() => snapshot,
                 () => { Interlocked.Increment(ref liveCalls); throw new LiveUsageException("synthetic auth failure"); }, "Test", "local", "live", TimeSpan.FromSeconds(10)))
             {
-                coordinator.StatusChanged += (status, health) => statuses.Add(status + ":" + health);
+                coordinator.StatusChanged += (status, health) => statuses.Enqueue(status + ":" + health);
                 coordinator.Start(null);
                 PumpUntil(() => statuses.Any(status => status.Contains("synthetic auth failure")));
                 coordinator.RefreshLive(true);
                 coordinator.RequestLocalRefresh();
                 Pump(150);
+                Check(statuses.Last().Contains("조회 실패"), "explicit failure");
                 Check(liveCalls == 1, "manual request cannot bypass coordinator's 20-second interval");
                 Check(statuses.Last().Contains("synthetic auth failure") && statuses.Last().EndsWith("Degraded"), "local poll preserves API failure");
                 coordinator.Stop();
             }
+            int attempts = 0;
+            int successes = 0;
+            using (var ag = new UsageCoordinator(null, () => { Interlocked.Increment(ref attempts); return snapshot; },
+                "Antigravity", "", "CLI", TimeSpan.FromMinutes(5)))
+            {
+                ag.NeedsRefresh = (cached, attempt, now) => false;
+                ag.StatusChanged += (status, health) => { if (health == ConnectionHealth.Ok) successes++; };
+                ag.Start(null);
+                PumpUntil(() => successes == 1);
+                ag.RefreshLive(false);
+                Pump(50);
+                Check(attempts == 1, "idle activity gate skips automatic refresh");
+                ag.RefreshLive(true);
+                ag.RefreshLive(true);
+                PumpUntil(() => successes == 2);
+                Check(attempts == 2, "manual lookup bypasses idle gate without duplicate calls");
+            }
             int codexCalls = 0;
-            var codexStatuses = new List<string>();
+            var codexStatuses = new System.Collections.Concurrent.ConcurrentQueue<string>();
             using (var coordinator = new UsageCoordinator(() => null,
                 () => { Interlocked.Increment(ref codexCalls); return snapshot; }, "Test", "local", "Codex 계정 API", TimeSpan.FromSeconds(10)))
             {
-                coordinator.StatusChanged += (status, health) => codexStatuses.Add(status + ":" + health);
+                coordinator.StatusChanged += (status, health) => codexStatuses.Enqueue(status + ":" + health);
                 coordinator.Start(null);
                 PumpUntil(() => codexStatuses.Any(status => status.EndsWith("Ok")));
                 Check(codexStatuses.Last().StartsWith("Codex 계정 API · 마지막 조회 ") && codexStatuses.Last().EndsWith(":Ok"), "live success shows its lookup time");
@@ -188,11 +230,11 @@ namespace CCusagebar
                 coordinator.Stop();
             }
             int closedCalls = 0;
-            var closedStatuses = new List<string>();
+            var closedStatuses = new System.Collections.Concurrent.ConcurrentQueue<string>();
             using (var coordinator = new UsageCoordinator(() => snapshot,
                 () => { Interlocked.Increment(ref closedCalls); return snapshot; }, "Test", "local", "live", TimeSpan.FromSeconds(10)))
             {
-                coordinator.StatusChanged += (status, health) => closedStatuses.Add(status);
+                coordinator.StatusChanged += (status, health) => closedStatuses.Enqueue(status);
                 coordinator.StartBackground(null, TimeSpan.FromMinutes(1));
                 PumpUntil(() => closedStatuses.Any(status => status == "local · 앱 꺼짐 · 1분마다 확인"));
                 coordinator.RefreshLive(true);
@@ -231,8 +273,12 @@ namespace CCusagebar
                 claudeState.Status = error ? "Claude 토큰 인증 실패 (HTTP 401) · Claude 앱 로그인 확인 필요 · 마지막 기록 표시" : "Claude 계정 API · 마지막 조회 오후 8:01:05";
                 claudeState.Health = error ? ConnectionHealth.Degraded : ConnectionHealth.Ok;
                 var suffix = (renderScale == 1f ? "" : "-" + (int)(renderScale * 100)) + (error ? "-error" : "");
-                using (var popup = new DetailsPopup(provider => provider == UsageProvider.Claude ? claudeState : codexState, provider => provider == UsageProvider.Codex, () => false))
+                using (var popup = new DetailsPopup(provider => provider == UsageProvider.Claude ? claudeState : codexState, provider => provider == UsageProvider.Codex))
                 {
+                    var pair = new[] { UsageProvider.Codex, UsageProvider.Claude };
+                    var cards = UsageApplicationContext.DetailProviders(pair);
+                    Check(cards.SequenceEqual(pair), "both running");
+                    popup.SetCards(cards, new string[0], null);
                     popup.ShowAbove(new Rectangle(-2000, -2000, 100, 50), renderScale, dark);
                     popup.Hide();
                     using (var image = new Bitmap(popup.Width, popup.Height))
@@ -243,13 +289,38 @@ namespace CCusagebar
                 }
                 if (!error)
                 {
-                    using (var popup = new DetailsPopup(provider => provider == UsageProvider.Codex ? codexState : claudeState,
-                        provider => provider == UsageProvider.Antigravity, () => false))
+                    foreach (var singleProvider in new[] { UsageProvider.Codex, UsageProvider.Claude })
                     {
-                        claudeState.Status = "Antigravity CLI · 마지막 조회 오후 1:10";
-                        popup.SetAntigravity(true, new[] { "Gemini Models", "Claude and GPT models" }, "Gemini Models");
+                        using (var popup = new DetailsPopup(provider => {
+                            Check(provider == singleProvider, "closed app must not be measured or drawn");
+                            return provider == UsageProvider.Claude ? claudeState : codexState;
+                        }, provider => true))
+                        {
+                            popup.SetCards(new[] { singleProvider }, new string[0], null);
+                            popup.ShowAbove(new Rectangle(-2000, -2000, 100, 50), renderScale, dark);
+                            using (var image = new Bitmap(popup.Width, popup.Height))
+                            {
+                                popup.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                                image.Save(Path.Combine(directory, singleProvider + (dark ? "-dark" : "-light") + suffix + ".png"));
+                            }
+                        }
+                    }
+                }
+                if (!error)
+                {
+                    var agState = new ProviderUsageState { Snapshot = snapshot, Health = ConnectionHealth.Degraded, Status = "조회 실패 · CLI 로그인 확인 필요\n마지막 기록 표시" };
+                    using (var popup = new DetailsPopup(provider => provider == UsageProvider.Antigravity ? agState : provider == UsageProvider.Codex ? codexState : claudeState,
+                        provider => provider == UsageProvider.Antigravity))
+                    {
+                        var triple = UsageApplicationContext.DetailProviders(new[] { UsageProvider.Antigravity, UsageProvider.Claude, UsageProvider.Codex });
+                        Check(triple.Length == 3 && triple[2] == UsageProvider.Antigravity, "all running cards");
+                        popup.SetCards(new[] { UsageProvider.Antigravity }, new[] { "Gemini Models", "Claude and GPT models" }, "Gemini Models");
                         popup.ShowAbove(new Rectangle(-2000, -2000, 100, 50), renderScale, dark);
+                        int singleWidth = popup.Width;
+                        popup.SetCards(triple, new[] { "Gemini Models", "Claude and GPT models" }, "Gemini Models");
+                        popup.Refresh(true);
                         var picker = popup.Controls.OfType<ComboBox>().Single();
+                        Check(popup.Width > singleWidth && picker.Left > popup.Width * 0.65 && picker.Right < popup.Width, "third column picker");
                         Check(picker.Visible && picker.Items.Count == 2 && (string)picker.SelectedItem == "Gemini Models", "model group picker");
                         using (var image = new Bitmap(popup.Width, popup.Height))
                         {
@@ -266,15 +337,6 @@ namespace CCusagebar
                 var dual = WidgetContent.Single(UsageProvider.Claude, claudeGauges);
                 using (var image = BatteryRenderer.Render(dual, new Size(BatteryRenderer.Width(renderScale, dual), (int)(48 * renderScale)), renderScale, dark, false))
                     image.Save(Path.Combine(directory, (dark ? "battery-dual-dark" : "battery-dual-light") + suffix + ".png"));
-                // "둘 다 표시": Codex fresh, Claude stale, so only the Claude half fades.
-                var both = new WidgetContent { Sections = new List<WidgetSection> {
-                    new WidgetSection { Provider = UsageProvider.Codex, Gauges = codexGauges },
-                    new WidgetSection { Provider = UsageProvider.Claude, Gauges = claudeGauges, Stale = true } } };
-                // Two sections share one outer padding (7+7) but add a 12px gap between them.
-                Check(Math.Abs(BatteryRenderer.Width(renderScale, both) - (BatteryRenderer.Width(renderScale, single) + BatteryRenderer.Width(renderScale, dual) - 2 * renderScale)) <= 2,
-                    "both-apps widget fits both sections side by side");
-                using (var image = BatteryRenderer.Render(both, new Size(BatteryRenderer.Width(renderScale, both), (int)(48 * renderScale)), renderScale, dark, false))
-                    image.Save(Path.Combine(directory, (dark ? "battery-both-dark" : "battery-both-light") + suffix + ".png"));
             }
             Check(true, "UI rendered");
         }

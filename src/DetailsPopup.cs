@@ -8,25 +8,23 @@ using System.Windows.Forms;
 
 namespace CCusagebar
 {
-    /// 위젯을 누르면 작업표시줄 위에 뜨는 상세 창. Mac 버전 메뉴처럼 두 앱의 한도를 카드로 나란히 보여준다.
+    /// 위젯을 누르면 작업표시줄 위에 뜨는 상세 창. 실행 중인 앱의 한도만 표시한다.
     internal sealed class DetailsPopup : Form
     {
         public event Action<string> GroupSelected;
         private readonly ComboBox groupPicker = new ComboBox();
         private Font pickerFont;
-        private UsageProvider rightCard = UsageProvider.Claude;
+        private UsageProvider[] cards = new UsageProvider[0];
         public event EventHandler RefreshRequested;
         public event EventHandler QuitRequested;
-        public event EventHandler DisplayModeToggled;
 
-        private const float BaseWidth = 600f;
+        private Rectangle lastAnchor;
         private const float LayoutPadding = 12f;
         private const float CardGap = 10f;
         private const float ActionBarHeight = 36f;
 
         private readonly Func<UsageProvider, ProviderUsageState> stateFor;
         private readonly Func<UsageProvider, bool> isShown;
-        private readonly Func<bool> showBoth;
         private readonly Timer clockTimer;
         private readonly Dictionary<string, Rectangle> buttons = new Dictionary<string, Rectangle>();
         private string hoveredButton;
@@ -34,11 +32,10 @@ namespace CCusagebar
         private bool dark;
         private DateTime lastHiddenAt = DateTime.MinValue;
 
-        public DetailsPopup(Func<UsageProvider, ProviderUsageState> stateFor, Func<UsageProvider, bool> isShown, Func<bool> showBoth)
+        public DetailsPopup(Func<UsageProvider, ProviderUsageState> stateFor, Func<UsageProvider, bool> isShown)
         {
             this.stateFor = stateFor;
             this.isShown = isShown;
-            this.showBoth = showBoth;
 
             groupPicker.DropDownStyle = ComboBoxStyle.DropDownList;
             groupPicker.AccessibleName = "Antigravity 모델 그룹";
@@ -96,20 +93,8 @@ namespace CCusagebar
             dark = newDark;
             BackColor = dark ? Color.FromArgb(30, 30, 32) : Color.FromArgb(245, 245, 248);
 
-            int width = (int)(BaseWidth * scale);
-            int height;
-            using (var g = CreateGraphics())
-            {
-                height = (int)Math.Ceiling(MeasureHeight(g, width));
-            }
-
-            var area = Screen.FromRectangle(anchor).WorkingArea;
-            int x = anchor.Left + anchor.Width / 2 - width / 2;
-            x = Math.Max(area.Left + (int)(8 * scale), Math.Min(x, area.Right - width - (int)(8 * scale)));
-            int y = anchor.Top - height - (int)(10 * scale);
-            if (y < area.Top) y = anchor.Bottom + (int)(10 * scale);
-            Bounds = new Rectangle(x, y, width, height);
-            PositionGroupPicker();
+            lastAnchor = anchor;
+            LayoutAboveAnchor();
 
             if (!Visible)
             {
@@ -124,19 +109,23 @@ namespace CCusagebar
         public void Refresh(bool resize)
         {
             if (!Visible) return;
-            if (resize)
-            {
-                using (var g = CreateGraphics())
-                {
-                    int height = (int)Math.Ceiling(MeasureHeight(g, Width));
-                    if (height != Height)
-                    {
-                        Top += Height - height;
-                        Height = height;
-                    }
-                }
-            }
+            if (resize) LayoutAboveAnchor();
             Invalidate();
+        }
+
+        private void LayoutAboveAnchor()
+        {
+            var area = Screen.FromRectangle(lastAnchor).WorkingArea;
+            int margin = (int)(8 * scale);
+            int width = Math.Min(area.Width - 2 * margin, (int)((cards.Length == 3 ? 893 : cards.Length == 2 ? 600 : 400) * scale));
+            int height;
+            using (var g = CreateGraphics()) height = (int)Math.Ceiling(MeasureHeight(g, width));
+            int x = lastAnchor.Left + lastAnchor.Width / 2 - width / 2;
+            x = Math.Max(area.Left + margin, Math.Min(x, area.Right - width - margin));
+            int y = lastAnchor.Top - height - (int)(10 * scale);
+            if (y < area.Top) y = lastAnchor.Bottom + (int)(10 * scale);
+            Bounds = new Rectangle(x, y, width, height);
+            PositionGroupPicker();
         }
 
         private void ApplyWindowStyle()
@@ -149,9 +138,10 @@ namespace CCusagebar
             catch (Exception) { }
         }
 
-        public void SetAntigravity(bool active, string[] names, string selected)
+        public void SetCards(UsageProvider[] providers, string[] names, string selected)
         {
-            rightCard = active ? UsageProvider.Antigravity : UsageProvider.Claude;
+            cards = providers;
+            bool active = cards.Contains(UsageProvider.Antigravity);
             groupPicker.Visible = active;
             if (active && names.Length == 0 && selected != null) names = new[] { selected };
             if (!groupPicker.Items.Cast<string>().SequenceEqual(names))
@@ -161,20 +151,27 @@ namespace CCusagebar
             }
             groupPicker.SelectedItem = selected;
             groupPicker.Enabled = names.Length > 1;
-            PositionGroupPicker();
         }
 
         private void PositionGroupPicker()
         {
-            float cardWidth = (ClientSize.Width - (2 * LayoutPadding + CardGap) * scale) / 2;
-            groupPicker.SetBounds((int)((LayoutPadding + CardGap + 14) * scale + cardWidth),
+            int index = Array.IndexOf(cards, UsageProvider.Antigravity);
+            if (index < 0) return;
+            float cardWidth = CardWidth(ClientSize.Width);
+            groupPicker.SetBounds((int)((LayoutPadding + 14) * scale + index * (cardWidth + CardGap * scale)),
                 (int)((LayoutPadding + 47) * scale), (int)(cardWidth - 28 * scale), groupPicker.PreferredHeight);
+        }
+
+        private float CardWidth(int width)
+        {
+            int count = Math.Max(1, cards.Length);
+            return (width - (2 * LayoutPadding + (count - 1) * CardGap) * scale) / count;
         }
 
         private float MeasureHeight(Graphics g, int width)
         {
-            float cardWidth = (width - (2 * LayoutPadding + CardGap) * scale) / 2;
-            float cardHeight = Math.Max(CardHeight(g, UsageProvider.Codex, cardWidth), CardHeight(g, rightCard, cardWidth));
+            float cardWidth = CardWidth(width);
+            float cardHeight = cards.Select(provider => CardHeight(g, provider, cardWidth)).DefaultIfEmpty().Max();
             return cardHeight + (3 * LayoutPadding + ActionBarHeight) * scale;
         }
 
@@ -203,18 +200,16 @@ namespace CCusagebar
             g.TextContrast = 4;
             var foreground = dark ? Color.WhiteSmoke : Color.FromArgb(30, 30, 35);
             float padding = LayoutPadding * scale;
-            float cardWidth = (ClientSize.Width - 2 * padding - CardGap * scale) / 2;
+            float cardWidth = CardWidth(ClientSize.Width);
             float cardHeight = ClientSize.Height - (3 * LayoutPadding + ActionBarHeight) * scale;
-            DrawCard(g, UsageProvider.Codex, new RectangleF(padding, padding, cardWidth, cardHeight), foreground);
-            DrawCard(g, rightCard, new RectangleF(padding + cardWidth + CardGap * scale, padding, cardWidth, cardHeight), foreground);
+            for (int i = 0; i < cards.Length; i++)
+                DrawCard(g, cards[i], new RectangleF(padding + i * (cardWidth + CardGap * scale), padding, cardWidth, cardHeight), foreground);
             buttons.Clear();
             float buttonY = ClientSize.Height - ActionBarHeight * scale - padding;
             DrawButton(g, "refresh", "새로고침", new Rectangle((int)padding, (int)buttonY, (int)(100 * scale), (int)(ActionBarHeight * scale)), foreground);
             var autoStart = AutoStart.IsEnabled;
             DrawButton(g, "autostart", !autoStart.HasValue ? "자동 시작: 확인 불가" : autoStart.Value ? "자동 시작: 켜짐" : "자동 시작: 꺼짐",
                 new Rectangle((int)(padding + 110 * scale), (int)buttonY, (int)(160 * scale), (int)(ActionBarHeight * scale)), foreground);
-            DrawButton(g, "display", showBoth() ? "표시: 둘 다" : "표시: 자동 전환",
-                new Rectangle((int)(padding + 280 * scale), (int)buttonY, (int)(150 * scale), (int)(ActionBarHeight * scale)), foreground);
             DrawButton(g, "quit", "종료", new Rectangle(ClientSize.Width - (int)(80 * scale + padding), (int)buttonY,
                 (int)(80 * scale), (int)(ActionBarHeight * scale)), foreground);
         }
@@ -223,6 +218,13 @@ namespace CCusagebar
         {
             using (var path = BatteryRenderer.RoundedRect(bounds, 10 * scale))
             using (var brush = new SolidBrush(dark ? Color.FromArgb(43, 43, 46) : Color.White)) g.FillPath(brush, path);
+            if (cards.Length > 1 && isShown(provider))
+            {
+                var border = bounds;
+                border.Inflate(-scale, -scale);
+                using (var path = BatteryRenderer.RoundedRect(border, 9 * scale))
+                using (var pen = new Pen(dark ? Color.CornflowerBlue : Color.RoyalBlue, 1.5f * scale)) g.DrawPath(pen, path);
+            }
             var state = stateFor(provider);
             float x = bounds.X + 14 * scale, y = bounds.Y + 15 * scale, width = bounds.Width - 28 * scale;
             ProviderIcons.Draw(g, provider, dark, new RectangleF(x, y, 23 * scale, 23 * scale));
@@ -232,7 +234,7 @@ namespace CCusagebar
             var snapshot = state.Snapshot;
             if (snapshot == null)
             {
-                DrawText(g, "사용량 확인 대기 중", new RectangleF(x, y, width, 50 * scale), 14, foreground, false);
+                DrawText(g, state.Health == ConnectionHealth.Error ? "조회 실패" : "사용량 확인 대기 중", new RectangleF(x, y, width, 50 * scale), 14, foreground, false);
                 y += 86 * scale;
             }
             else
@@ -307,7 +309,6 @@ namespace CCusagebar
             var key = buttons.FirstOrDefault(pair => pair.Value.Contains(e.Location)).Key;
             if (key == "refresh" && RefreshRequested != null) RefreshRequested(this, EventArgs.Empty);
             else if (key == "quit" && QuitRequested != null) QuitRequested(this, EventArgs.Empty);
-            else if (key == "display" && DisplayModeToggled != null) { DisplayModeToggled(this, EventArgs.Empty); Invalidate(); }
             else if (key == "autostart")
             {
                 var enabled = AutoStart.IsEnabled;

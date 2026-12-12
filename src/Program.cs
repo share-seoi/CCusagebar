@@ -124,12 +124,15 @@ namespace CCusagebar
             AddCoordinator(UsageProvider.Claude, new UsageCoordinator(claudeLocal.LatestSnapshot, claudeLive.FetchSynchronously,
                 "Claude", "Claude 로컬 기록", "Claude 계정 API", TimeSpan.FromSeconds(20), ClaudeHiddenInterval));
             AddCoordinator(UsageProvider.Antigravity, new UsageCoordinator(null, AntigravityUsage.Fetch,
-                "Antigravity", "", "Antigravity CLI", TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)));
+                "Antigravity", "", "Antigravity CLI", TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5)));
+            var ag = coordinators[UsageProvider.Antigravity];
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini");
+            ag.ShouldPollLive = () => watcher.FrontmostProvider() == UsageProvider.Antigravity;
+            ag.NeedsRefresh = (snapshot, attempt, now) => AntigravityUsage.NeedsRefresh(snapshot, attempt, now, root);
             active = settings.LastActiveProvider ?? UsageProvider.Codex;
-            popup = new DetailsPopup(provider => states[provider], IsShown, () => settings.ShowBoth);
+            popup = new DetailsPopup(provider => states[provider], IsShown);
             popup.GroupSelected += SelectAntigravityGroup;
-            popup.DisplayModeToggled += delegate { settings.SetShowBoth(!settings.ShowBoth); UpdateDisplay(); };
-            popup.RefreshRequested += delegate { foreach (var coordinator in coordinators.Values) coordinator.RefreshLive(true); };
+            popup.RefreshRequested += delegate { foreach (var provider in watcher.RunningProviders) coordinators[provider].RefreshLive(true); };
             popup.QuitRequested += delegate { Log.Write("상세 창에서 종료 요청"); ExitThread(); };
             widget.LeftClick += delegate { TogglePopup(); };
             widget.RightClick += delegate { TogglePopup(); };
@@ -154,6 +157,7 @@ namespace CCusagebar
                 active = provider;
                 settings.SetLastActiveProvider(provider);
                 coordinators[provider].RefreshLiveIfOlderThan(
+                    provider == UsageProvider.Antigravity ? TimeSpan.FromMinutes(3) :
                     provider == UsageProvider.Claude ? ClaudeSwitchRefreshAge : CodexSwitchRefreshAge);
                 UpdateDisplay();
             };
@@ -232,33 +236,31 @@ namespace CCusagebar
             var now = DateTime.UtcNow;
             var content = new WidgetContent();
             var tooltip = new List<string>();
-            foreach (var provider in ShownProviders())
+            var provider = active;
+            var state = states[provider];
+            var snapshot = state.Snapshot;
+            tooltip.Add(provider.DisplayName() + " · " + (state.Status ?? "연결 중"));
+            if (snapshot != null)
             {
-                var state = states[provider];
-                var snapshot = state.Snapshot;
-                tooltip.Add(provider.DisplayName() + " · " + (state.Status ?? "연결 중"));
-                if (snapshot != null)
-                {
-                    tooltip.AddRange(snapshot.Windows.Select(window => window.Label + ": " + window.RemainingPercent + "% 남음"));
-                    tooltip.Add("데이터: " + UsageFormat.Age(snapshot.FetchedAt, now));
-                }
-                content.Sections.Add(new WidgetSection
-                {
-                    Provider = provider,
-                    Gauges = snapshot == null
-                        ? new List<Gauge>()
-                        : snapshot.Windows.Select(window => new Gauge { Label = window.ShortLabel, RemainingPercent = window.RemainingPercent }).ToList(),
-                    // Fade only when the numbers themselves are old. A failed live request with a
-                    // fresh local record keeps full opacity; the popup still shows the error.
-                    Stale = IsStale(snapshot, now)
-                });
+                tooltip.AddRange(snapshot.Windows.Select(window => window.Label + ": " + window.RemainingPercent + "% 남음"));
+                tooltip.Add("데이터: " + UsageFormat.Age(snapshot.FetchedAt, now));
             }
+            content.Sections.Add(new WidgetSection
+            {
+                Provider = provider,
+                Gauges = snapshot == null
+                    ? new List<Gauge>()
+                    : snapshot.Windows.Select(window => new Gauge { Label = window.ShortLabel, RemainingPercent = window.RemainingPercent }).ToList(),
+                // Fade only when the numbers themselves are old. A failed live request with a
+                // fresh local record keeps full opacity; the popup still shows the error.
+                Stale = IsStale(snapshot, now)
+            });
             content.Tooltip = string.Join("\n", tooltip);
             widget.SetContent(content);
             if (popup != null)
             {
                 var selected = states[UsageProvider.Antigravity].Snapshot;
-                popup.SetAntigravity(active == UsageProvider.Antigravity, antigravityGroups.Select(group => group.PlanType).ToArray(),
+                popup.SetCards(DetailProviders(watcher.RunningProviders), antigravityGroups.Select(group => group.PlanType).ToArray(),
                     selected == null ? null : selected.PlanType);
                 popup.Refresh(true);
             }
@@ -266,17 +268,12 @@ namespace CCusagebar
 
         private bool IsShown(UsageProvider provider)
         {
-            return ShownProviders().Contains(provider);
+            return provider == active;
         }
 
-        /// 자동 전환이면 앞에 띄운 앱 하나. "둘 다"면 실행 중이거나 받은 값이 있는 앱을 Codex, Claude 순으로.
-        private List<UsageProvider> ShownProviders()
+        internal static UsageProvider[] DetailProviders(IEnumerable<UsageProvider> running)
         {
-            if (!settings.ShowBoth || active == UsageProvider.Antigravity) return new List<UsageProvider> { active };
-            var running = watcher.RunningProviders.ToList();
-            var both = new[] { UsageProvider.Codex, UsageProvider.Claude }
-                .Where(provider => running.Contains(provider) || states[provider].Snapshot != null).ToList();
-            return both.Count == 0 ? new List<UsageProvider> { active } : both;
+            return running.OrderBy(provider => provider).ToArray();
         }
 
         internal static bool IsStale(UsageSnapshot snapshot, DateTime now)
@@ -288,8 +285,11 @@ namespace CCusagebar
         {
             widget.HideTooltip();
             if (popup.Visible) { popup.Hide(); return; }
-            coordinators[UsageProvider.Claude].RefreshLive(false);
-            if (!popup.ClosedJustNow) popup.ShowAbove(widget.ScreenBounds, widget.Scale, widget.IsDark);
+            if (popup.ClosedJustNow) return;
+            if (watcher.RunningProviders.Contains(UsageProvider.Claude)) coordinators[UsageProvider.Claude].RefreshLive(false);
+            if (watcher.RunningProviders.Contains(UsageProvider.Antigravity))
+                coordinators[UsageProvider.Antigravity].RefreshLiveIfOlderThan(TimeSpan.FromMinutes(1));
+            popup.ShowAbove(widget.ScreenBounds, widget.Scale, widget.IsDark);
         }
 
         protected override void Dispose(bool disposing)

@@ -78,6 +78,9 @@ namespace CCusagebar
         private bool backgroundOnly;
         private DateTime lastLocalAttempt = DateTime.MinValue;
         private DateTime lastLiveAttempt = DateTime.MinValue;
+        private DateTime lastPollCheck = DateTime.MinValue;
+        public Func<bool> ShouldPollLive;
+        public Func<UsageSnapshot, DateTime, DateTime, bool> NeedsRefresh;
         private string liveError;
         private int generation;
 
@@ -104,8 +107,13 @@ namespace CCusagebar
             pollTimer.Tick += delegate
             {
                 if (DateTime.UtcNow - lastLocalAttempt >= localInterval) ScanLocal();
-                if (!backgroundOnly && liveInterval.HasValue && DateTime.UtcNow - lastLiveAttempt >= liveInterval.Value)
-                    RefreshLive(false);
+                var now = DateTime.UtcNow;
+                if (!backgroundOnly && liveInterval.HasValue && now - lastLiveAttempt >= liveInterval.Value
+                    && now - lastPollCheck >= liveInterval.Value)
+                {
+                    lastPollCheck = now;
+                    if (ShouldPollLive == null || ShouldPollLive()) RefreshLive(false);
+                }
             };
         }
 
@@ -206,8 +214,13 @@ namespace CCusagebar
                 return;
             }
             if (liveRefreshInProgress) return;
-            if (DateTime.UtcNow - lastLiveAttempt < TimeSpan.FromSeconds(20)) return;
-            lastLiveAttempt = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            if (NeedsRefresh != null)
+            {
+                if (!isManual && liveHealthy && lastSnapshot != null && !NeedsRefresh(lastSnapshot, lastLiveAttempt, now)) return;
+            }
+            else if (now - lastLiveAttempt < TimeSpan.FromSeconds(20)) return;
+            lastPollCheck = lastLiveAttempt = now;
             int requestGeneration = generation;
             liveRefreshInProgress = true;
             if (isManual || !liveHealthy)
@@ -223,8 +236,8 @@ namespace CCusagebar
                 if (failure != null || task.Result == null)
                 {
                     liveHealthy = false;
-                    liveError = failure == null ? "유효한 사용량 응답이 없음" : ErrorMessage(failure);
-                    RaiseStatus(liveError + (lastSnapshot == null ? "" : " · 마지막 기록 표시"),
+                    liveError = "조회 실패 · " + (failure == null ? "유효한 사용량 응답이 없음" : ErrorMessage(failure));
+                    RaiseStatus(liveError + (lastSnapshot == null ? "" : "\n마지막 기록 표시"),
                         lastSnapshot == null ? ConnectionHealth.Error : ConnectionHealth.Degraded);
                     if (isManual) ScanLocal();
                     return;
@@ -263,7 +276,7 @@ namespace CCusagebar
 
                 if (failure != null)
                 {
-                    if (showLocalStatus && liveError == null) RaiseStatus(ErrorMessage(failure), ConnectionHealth.Error);
+                    if (showLocalStatus && liveError == null) RaiseStatus("조회 실패 · " + ErrorMessage(failure), ConnectionHealth.Error);
                     return;
                 }
                 if (task.Result == null)
@@ -276,7 +289,7 @@ namespace CCusagebar
                 if (showLocalStatus)
                 {
                     RaiseChecked(task.Result.FetchedAt);
-                    RaiseStatus(liveError == null ? LocalStatus() : liveError + " · 마지막 기록 표시",
+                    RaiseStatus(liveError == null ? LocalStatus() : liveError + "\n마지막 기록 표시",
                         liveError == null ? ConnectionHealth.Ok : ConnectionHealth.Degraded);
                 }
             }, uiScheduler);

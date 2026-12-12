@@ -170,7 +170,7 @@ namespace CCusagebar
         public bool Stale;
     }
 
-    /// 작업표시줄 위젯에 그릴 내용. 보통은 앱 하나, "둘 다 표시"면 Codex와 Claude를 나란히 그린다.
+    /// 작업표시줄 위젯에 그릴 내용. 현재 앱 하나의 한도를 그린다.
     internal sealed class WidgetContent
     {
         public List<WidgetSection> Sections = new List<WidgetSection>();
